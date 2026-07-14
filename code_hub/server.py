@@ -420,6 +420,10 @@ def format_relative_time(dt) -> str:
     return f"{years} year{'s' if years != 1 else ''} ago"
 
 
+if templates:
+    templates.env.globals["format_relative_time"] = format_relative_time
+
+
 # API Routes
 @app.get("/api/projects", response_model=List[ProjectResponse])
 async def list_projects(
@@ -1622,8 +1626,7 @@ async def home(request: Request):
                 "total_loc": total_loc,
                 "recent_projects": list(recent),
                 "languages": languages,
-                "top_keywords": list(top_keywords),
-                "format_relative_time": format_relative_time
+                "top_keywords": list(top_keywords)
             }
         )
 
@@ -1681,7 +1684,6 @@ async def project_page(request: Request, name: str):
                     "commits": commits,
                     "github_url": github_url,
                     "format_file_size": format_file_size,
-                    "format_relative_time": format_relative_time,
                     "has_readme": has_readme,
                     "has_usage": has_usage
                 }
