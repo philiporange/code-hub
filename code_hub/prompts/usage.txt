@@ -1,53 +1,53 @@
-Analyze this project and generate a comprehensive USAGE.md file.
+Analyze this project and write its USAGE.md: the detailed reference that lets someone use the project without reading the source. It must stand on its own, so include the full configuration and command reference even if a README already covers some of it.
 
-This file should be a self-contained, detailed examples document that allows someone to use this project WITHOUT having to read all the source code.
+Start with a non-recursive listing of the project root. If the root has an AGENTS.md or CLAUDE.md, read it first and stay out of any path it marks as off limits. Then read the package or manifest files, every entry point and the source behind each thing you document. In a large project, sample the key files and skip vendored, generated, build, dependency and data directories.
 
-Include the following sections:
-
-## Quick Start
-- Minimal working example to get started immediately
-- Show the simplest possible usage
+Use the sections that fit the project:
 
 ## Installation
-- How to install/setup the project
-- Any prerequisites or dependencies
+Prerequisites and setup, from the manifest and the imports. Dependencies the code imports but no manifest declares, including local modules that are not on PyPI, are listed here and stated as undeclared.
 
-## Basic Usage
-- Core functionality with clear examples
-- Show common use cases
-- Include expected outputs for each example
-
-## API Reference (if applicable)
-- Document all public functions/classes/methods
-- Include type signatures
-- Show input/output examples for each
+## Quick start
+The shortest real way to run or use it.
 
 ## Configuration
-- All configuration options
-- Environment variables
-- Config file formats with examples
+Every setting the code reads: environment variables, config files and constants that must be edited, with their defaults and meaning.
 
-## Common Patterns
-- Frequently used patterns
-- Best practices
-- Tips and tricks
+## Reference
+- A command-line tool: every command with its positional arguments and its options, read from the argument parser.
+- A library: the public classes and functions with their signatures, read from the file that defines them, not from how other files call them.
+- An HTTP service: every route, with request and response shapes taken from the route's model or handler.
+- A GUI or mobile app: how to build and run it, and what each screen or feature does, described only after reading the view that implements it.
+- A single script: a command reference and a section on its behaviour.
 
 ## Examples
-- Real-world usage scenarios
-- Complete working code snippets
-- Show both input and expected output
+Complete examples of the main uses.
 
 ## Troubleshooting
-- Common errors and how to fix them
-- FAQ if applicable
+Only problems the code itself detects or reports: its error messages, checks and failure paths. Leave the section out if you have nothing backed by the source.
 
-Guidelines:
-- Every code example should be complete and runnable
-- Show expected output after code blocks where helpful
-- Use realistic example data
-- Be specific about types, parameters, and return values
-- If it's a CLI tool, show full command examples with output
-- If it's a library, show import statements and full code
-- Don't reference the source code - this should be self-contained
+## Known issues
+One line for each defect you found while reading: broken entry points, undefined names, options that are accepted and ignored, behaviour that contradicts the project's own documentation, and insecure defaults such as missing authentication, a service bound to all interfaces, a default password, or a security check that is switched off. Claims that code fails must come from reading the exact lines.
 
-Output ONLY the USAGE.md content in Markdown format, nothing else.
+Accuracy:
+- Every command, flag, argument, endpoint, default and behaviour in the document must be one you saw in the source. If you only saw it in an older document, open the code and confirm it, or leave it out.
+- Older documentation in the project is often stale. Where it disagrees with the code, follow the code, and record the disagreement under Known issues when it would mislead a user.
+- Show a command's output only where the source prints a fixed format that you read. Otherwise describe what the command does and omit the output block. Do not invent output or results.
+- Do not hedge, refer the reader to --help, or leave placeholders for values you did not look up. Find the value in the source or omit the statement.
+- State a dependency only if the code imports it or a manifest lists it.
+- Before finishing, go through the document once more. Anything you have not confirmed in the source is corrected from the source or deleted.
+
+Privacy:
+- Never open .env files, key files or other credential stores (.env.example is fine). Learn variable names from the code that reads them.
+- Never copy secrets, tokens, key IDs, passwords, usernames, hostnames, home-directory paths, LAN addresses or other personal values into the document, even when they appear as defaults in ordinary source or config files. Name the setting and say it must be set. A credential committed in the source is noted under Known issues without its value.
+- Examples of config file formats use invented placeholder values throughout, never a real entry from the project's data.
+
+Form:
+- Start with a single H1 heading. No license, contributing or author sections, and no statement that the file was generated.
+- Keep the length proportional to the project. A single script needs a short document.
+- Explain the project's own jargon the first time it is used.
+- In a repository with several components, read each component's entry file and describe each one. Sub-folders with their own documentation are linked as well, not instead.
+- A wrapper around several sub-projects, or a set of worktrees or copies of another project, says so in the first sentence.
+- If the project has no usable interface at all (empty, notes only, a lone asset, or stubs with nothing that runs), write a document of two or three lines that says so and why.
+
+Output ONLY the USAGE.md content in Markdown, starting with the H1 heading. Do not wrap it in a code fence.

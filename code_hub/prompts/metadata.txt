@@ -1,20 +1,35 @@
-Analyze this project and extract metadata as structured JSON.
+Analyze this project and describe it as structured JSON metadata for a searchable project index.
 
-Examine the code, file structure, package files, and any documentation.
+Start with a non-recursive listing of the project root. If the root has an AGENTS.md or CLAUDE.md, read it first and stay out of any path it marks as off limits. Then read the package or manifest files, the entry points and the main source files.
 
-Required fields:
-- name: Project name (from folder name or config files)
-- short_description: One clear sentence describing what this project does (max 150 chars)
-- long_description: A paragraph explaining the project's purpose, how it works, and use cases
-- keywords: Relevant tags (technologies, domains, purposes) - be specific and useful for search
-- primary_language: The main programming language
-- languages: All programming languages used in the project
-- frameworks: Major frameworks and libraries (not every small dependency)
-- modules: Key source files/modules with their paths and one-sentence descriptions
+Output one JSON object with exactly these keys, and nothing else (no markdown fences, no commentary):
+- name: the project folder name
+- short_description: one complete sentence saying what the project does, at most 150 characters
+- long_description: one paragraph on its purpose, how it works and what it is for
+- keywords: lowercase search tags for technologies, domain and purpose (e.g. "web-scraping", "cli-tool", "api-client")
+- primary_language: the language holding most of the hand-written source, lowercase ("python", "swift", "kotlin", "c++", "javascript", "typescript", "bash", "html")
+- languages: every language used, lowercase; it must include primary_language
+- frameworks: the major frameworks and libraries the code imports or a manifest lists, not every small dependency
+- modules: at most 15 objects, each {"name": ..., "path": ..., "description": ...}
 
-Guidelines:
-- Focus on the most important 10-15 modules maximum
-- Keywords should be lowercase, specific, and useful for searching
-- Be accurate - only report what actually exists in the code
-- For descriptions, focus on WHAT it does, not implementation details
-- Include the purpose and domain of the project in keywords (e.g., "web-scraping", "cli-tool", "api-client")
+Rules for modules:
+- "path" is a project-relative path to a source file that exists. One entry per file; never a function, class or "file::symbol".
+- "description" is one sentence written after reading the file, not guessed from its name.
+- Source files only. Leave out tests, documentation, configuration and data files (.md, .yml, .yaml, .json, .toml, .txt, .lock), empty __init__.py files, vendored or third-party code, minified bundles and generated files. Executable scripts without an extension and the HTML, JS or CSS files that are the application itself do count.
+- Do not pad the list. One to three modules is normal for a small project; an empty list is right for a project with no program source.
+- In a repository with several components (a server and its clients, a daemon and a website), spread the entries across them.
+
+Accuracy:
+- Describe only what the code does. Existing README files and old metadata are often out of date; where they disagree with the code, follow the code and do not repeat their claims, counts or feature lists.
+- Describe unfinished or broken code as what it is. Do not call a stub, a skeleton or code that cannot run a working tool, and do not list features that are only planned.
+- State a dependency only if the code imports it or a manifest lists it.
+- Never open .env files, key files or other credential stores, and never copy secrets, tokens, key IDs, usernames, hostnames, home-directory paths or LAN addresses into the output.
+
+Special cases:
+- No real content (empty, or only .git, LICENSE, .gitignore and empty folders): short_description and long_description are "Empty project placeholder with no source files yet.", primary_language is "", and every list is empty.
+- Only configuration or deployment files: use the configuration language (e.g. "yaml") as primary_language and leave modules empty.
+- Only documents, notes or definitions (markdown skills, prompts, plans): use "markdown" and list only genuine scripts as modules.
+- Only an asset or data file: use the asset format (e.g. "svg") and leave modules empty.
+- A wrapper around several sub-projects, or a set of worktrees or copies of another project: say so in the first sentence of long_description.
+
+Before finishing, check that the JSON parses, that short_description is a sentence of at most 150 characters, that every module path exists and that there are no more than 15 modules.
