@@ -272,9 +272,9 @@ CODE_BASE_PATH=~/Code
 DATA_DIR=~/.code_hub
 
 # Claude Models (use aliases or full names)
-CLAUDE_README_MODEL=sonnet
-CLAUDE_METADATA_MODEL=haiku
-CLAUDE_USAGE_MODEL=sonnet
+CLAUDE_README_MODEL=claude-haiku-5-5
+CLAUDE_METADATA_MODEL=claude-haiku-5-5
+CLAUDE_USAGE_MODEL=claude-sonnet-5-5
 CLAUDE_TIMEOUT=180
 CLAUDE_RATE_LIMIT=10
 

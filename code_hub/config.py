@@ -60,9 +60,9 @@ class Settings(BaseSettings):
     claude_timeout: int = 300  # seconds - 5 minutes for complex projects
     claude_max_retries: int = 3
     claude_rate_limit: int = 10  # requests per minute
-    claude_readme_model: str = "haiku"  # Haiku for speed
-    claude_metadata_model: str = "haiku"  # Haiku for speed
-    claude_usage_model: str = "sonnet"  # Sonnet for USAGE.md (more detailed)
+    claude_readme_model: str = "claude-haiku-5-5"  # Haiku for speed
+    claude_metadata_model: str = "claude-haiku-5-5"  # Haiku for speed
+    claude_usage_model: str = "claude-sonnet-5-5"  # Sonnet for USAGE.md (more detailed)
 
     def get_claude_path(self) -> str:
         """Get the path to claude CLI, searching common locations if not configured."""

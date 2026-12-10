@@ -73,7 +73,7 @@ class ClaudeWrapper:
         Args:
             prompt: The prompt to send to Claude
             working_dir: Working directory for the command
-            model: Model to use (e.g., "sonnet", "haiku", "opus")
+            model: Model to use (full ID such as "claude-haiku-5-5", or a CLI alias such as "haiku")
             system_prompt: Custom system prompt
             allowed_tools: List of allowed tools (e.g., ["Read", "Glob", "Grep", "Write"])
             add_dirs: Additional directories to allow access to

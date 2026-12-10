@@ -128,9 +128,9 @@ This displays discovered projects but doesn't update the database.
 
 Code Hub uses Claude to generate three types of documentation:
 
-- **README.md** - Project overview (generated with Sonnet 4.5)
-- **METADATA.json** - Structured metadata for indexing (generated with Haiku 4.5)
-- **USAGE.md** - Comprehensive usage guide (generated with Sonnet 4.5)
+- **README.md** - Project overview (generated with Haiku 5.5)
+- **METADATA.json** - Structured metadata for indexing (generated with Haiku 5.5)
+- **USAGE.md** - Comprehensive usage guide (generated with Sonnet 5.5)
 
 ```bash
 # Generate missing documentation for all projects
@@ -836,9 +836,9 @@ DATA_DIR=~/.code_hub                     # Where to store database and indexes
 EXCLUDE_DIRS=node_modules,venv,.venv,__pycache__,.git,dist,build
 
 # Claude CLI Configuration
-CLAUDE_README_MODEL=sonnet               # Model for README generation
-CLAUDE_METADATA_MODEL=haiku              # Model for METADATA generation
-CLAUDE_USAGE_MODEL=sonnet                # Model for USAGE generation
+CLAUDE_README_MODEL=claude-haiku-5-5     # Model for README generation
+CLAUDE_METADATA_MODEL=claude-haiku-5-5   # Model for METADATA generation
+CLAUDE_USAGE_MODEL=claude-sonnet-5-5      # Model for USAGE generation
 CLAUDE_TIMEOUT=300                       # Timeout in seconds (5 minutes)
 CLAUDE_MAX_RETRIES=3                     # Max retries for failed requests
 CLAUDE_RATE_LIMIT=10                     # Max requests per minute
@@ -866,9 +866,9 @@ from code_hub.config import Settings
 settings = Settings(
     code_base_path=Path.home() / "Code",
     data_dir=Path.home() / ".code_hub",
-    claude_readme_model="sonnet",
-    claude_metadata_model="haiku",
-    claude_usage_model="sonnet",
+    claude_readme_model="claude-haiku-5-5",
+    claude_metadata_model="claude-haiku-5-5",
+    claude_usage_model="claude-sonnet-5-5",
     server_port=8000
 )
 ```
@@ -880,7 +880,7 @@ Code Hub accepts these model aliases for Claude:
 - `opus` - Latest Claude Opus model
 - `haiku` - Latest Claude Haiku model
 
-Or use full model names like `claude-sonnet-4-20250514`.
+The defaults are full model IDs: `claude-haiku-5-5` and `claude-sonnet-5-5`. Other current IDs include `claude-opus-5-5` and `claude-fable-5-2`.
 
 ## Common Patterns
 
@@ -1424,7 +1424,7 @@ EXCLUDE_DIRS=node_modules,venv,.venv,__pycache__,.git,dist,build,vendor
 **Q: How much does documentation generation cost?**
 
 A: Cost depends on your Claude API usage. A typical project (2,000 LOC) uses:
-- README: ~1,000 tokens (Sonnet)
+- README: ~1,000 tokens (Haiku)
 - METADATA: ~500 tokens (Haiku)
 - USAGE: ~1,500 tokens (Sonnet)
 
