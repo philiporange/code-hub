@@ -10,14 +10,14 @@
         <span>/</span>
         <a href="/browse" class="hover:text-white">Projects</a>
         <span>/</span>
-        <a href="/project/{{ project.name }}" class="hover:text-white">{{ project.name }}</a>
+        <a href="/project/{{ project.name|urlencode }}" class="hover:text-white">{{ project.name }}</a>
         <span>/</span>
         <span class="text-gray-300">Files</span>
     </div>
 
     <div class="flex items-center justify-between">
         <h1 class="text-2xl font-bold">{{ project.name }}</h1>
-        <a href="/project/{{ project.name }}"
+        <a href="/project/{{ project.name|urlencode }}"
            class="text-gray-400 hover:text-white text-sm flex items-center gap-2">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"></path>
@@ -39,7 +39,7 @@
         {% if loop.last %}
         <span class="text-white font-medium">{{ crumb.name }}</span>
         {% else %}
-        <a href="/project/{{ project.name }}/files{% if crumb.path %}/{{ crumb.path }}{% endif %}"
+        <a href="/project/{{ project.name|urlencode }}/files{% if crumb.path %}/{{ crumb.path|urlencode }}{% endif %}"
            class="text-blue-400 hover:text-blue-300">{{ crumb.name }}</a>
         {% endif %}
     {% endfor %}
@@ -61,7 +61,7 @@
             <tr class="hover:bg-gray-700/50">
                 <td class="py-3 px-4" colspan="3">
                     {% set parent_path = '/'.join(current_dir.split('/')[:-1]) %}
-                    <a href="/project/{{ project.name }}/files{% if parent_path %}/{{ parent_path }}{% endif %}"
+                    <a href="/project/{{ project.name|urlencode }}/files{% if parent_path %}/{{ parent_path|urlencode }}{% endif %}"
                        class="flex items-center gap-3 text-blue-400 hover:text-blue-300">
                         <svg class="w-5 h-5 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M11 17l-5-5m0 0l5-5m-5 5h12"></path>
@@ -76,7 +76,7 @@
             <tr class="hover:bg-gray-700/50">
                 <td class="py-3 px-4">
                     {% if file.is_directory %}
-                    <a href="/project/{{ project.name }}/files/{{ file.path }}"
+                    <a href="/project/{{ project.name|urlencode }}/files/{{ file.path|urlencode }}"
                        class="flex items-center gap-3 text-blue-400 hover:text-blue-300">
                         <svg class="w-5 h-5 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"></path>
@@ -84,7 +84,7 @@
                         {{ file.name }}
                     </a>
                     {% else %}
-                    <a href="/project/{{ project.name }}/view/{{ file.path }}"
+                    <a href="/project/{{ project.name|urlencode }}/view/{{ file.path|urlencode }}"
                        class="flex items-center gap-3 text-gray-200 hover:text-white">
                         <svg class="w-5 h-5 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                             <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>

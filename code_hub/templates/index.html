@@ -30,7 +30,7 @@
         <h2 class="text-xl font-bold mb-4">Languages</h2>
         <div class="bg-gray-800 rounded-lg border border-gray-700">
             {% for lang, count in languages %}
-            <a href="/browse?language={{ lang }}"
+            <a href="/browse?language={{ lang|urlencode }}"
                class="flex justify-between py-3 px-4 border-b border-gray-700 last:border-0 hover:bg-gray-700 transition-colors">
                 <span class="text-green-400 font-medium">{{ lang }}</span>
                 <span class="text-gray-400">{{ count }} projects</span>
@@ -44,7 +44,7 @@
         <h2 class="text-xl font-bold mb-4">Recent Projects</h2>
         <div class="bg-gray-800 rounded-lg border border-gray-700">
             {% for project in recent_projects %}
-            <a href="/project/{{ project.name }}"
+            <a href="/project/{{ project.name|urlencode }}"
                class="block py-3 px-4 border-b border-gray-700 last:border-0 hover:bg-gray-700 transition-colors">
                 <div class="flex justify-between items-start">
                     <div>
@@ -76,7 +76,7 @@
     <h2 class="text-xl font-bold mb-4">Popular Keywords</h2>
     <div class="flex flex-wrap gap-2">
         {% for kw in top_keywords %}
-        <a href="/browse?keyword={{ kw.name }}"
+        <a href="/browse?keyword={{ kw.name|urlencode }}"
            class="bg-gray-800 border border-gray-700 px-3 py-1.5 rounded-full text-sm hover:bg-gray-700 hover:border-gray-600 transition-colors">
             {{ kw.name }}
             <span class="text-gray-500 ml-1">({{ kw.count }})</span>

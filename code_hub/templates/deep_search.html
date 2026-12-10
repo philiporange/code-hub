@@ -25,6 +25,9 @@
     .code-snippet .context-line {
         color: #9ca3af;
     }
+    .code-snippet .code-text {
+        white-space: pre;
+    }
     .code-snippet .match-line {
         background-color: rgba(59, 130, 246, 0.1);
         display: block;
@@ -40,14 +43,14 @@
         <span>/</span>
         <a href="/browse" class="hover:text-white">Projects</a>
         <span>/</span>
-        <a href="/project/{{ project.name }}" class="hover:text-white">{{ project.name }}</a>
+        <a href="/project/{{ project.name|urlencode }}" class="hover:text-white">{{ project.name }}</a>
         <span>/</span>
         <span class="text-gray-300">Search</span>
     </div>
 
     <div class="flex items-center justify-between">
         <h1 class="text-2xl font-bold">Deep Search</h1>
-        <a href="/project/{{ project.name }}"
+        <a href="/project/{{ project.name|urlencode }}"
            class="text-gray-400 hover:text-white text-sm flex items-center gap-2">
             <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M10 19l-7-7m0 0l7-7m-7 7h18"></path>
@@ -58,7 +61,7 @@
 </div>
 
 <!-- Search Form -->
-<form action="/project/{{ project.name }}/search" method="get" class="mb-6">
+<form action="/project/{{ project.name|urlencode }}/search" method="get" class="mb-6">
     <div class="flex gap-3">
         <div class="flex-1 relative">
             <input type="text" name="q" value="{{ query }}" placeholder="Search in {{ project.name }}..."
@@ -74,7 +77,11 @@
     </div>
 </form>
 
-{% if query %}
+{% if error %}
+<div class="bg-red-900/30 border border-red-700 text-red-300 rounded-lg px-4 py-3 mb-4 text-sm">
+    {{ error }}
+</div>
+{% elif query %}
 <!-- Results Header -->
 <div class="mb-4 text-gray-400">
     {% if total_matches > 0 %}
@@ -91,7 +98,7 @@
     <div class="bg-gray-800 border border-gray-700 rounded-lg overflow-hidden">
         <!-- File Header -->
         <div class="bg-gray-900/50 px-4 py-2 border-b border-gray-700 flex items-center justify-between">
-            <a href="/project/{{ project.name }}/view/{{ file_group.file_path }}"
+            <a href="/project/{{ project.name|urlencode }}/view/{{ file_group.file_path|urlencode }}"
                class="flex items-center gap-2 text-blue-400 hover:text-blue-300">
                 <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                     <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
@@ -112,19 +119,19 @@
             <!-- Context Before -->
             {% for ctx_line in match.context_before %}
             <div class="context-line">
-                <span class="line-number">{{ start_line + loop.index0 }}</span>{{ ctx_line }}
+                <span class="line-number">{{ start_line + loop.index0 }}</span><span class="code-text">{{ ctx_line }}</span>
             </div>
             {% endfor %}
 
             <!-- Match Line -->
-            <a href="/project/{{ project.name }}/view/{{ file_group.file_path }}?line={{ match.line_number }}" class="match-line block hover:bg-blue-900/20">
-                <span class="line-number text-blue-400">{{ match.line_number }}</span><span class="text-white">{{ match.line_content }}</span>
+            <a href="/project/{{ project.name|urlencode }}/view/{{ file_group.file_path|urlencode }}?line={{ match.line_number }}" class="match-line block hover:bg-blue-900/20">
+                <span class="line-number text-blue-400">{{ match.line_number }}</span><span class="code-text text-white">{{ match.line_content }}</span>
             </a>
 
             <!-- Context After -->
             {% for ctx_line in match.context_after %}
             <div class="context-line">
-                <span class="line-number">{{ match.line_number + loop.index }}</span>{{ ctx_line }}
+                <span class="line-number">{{ match.line_number + loop.index }}</span><span class="code-text">{{ ctx_line }}</span>
             </div>
             {% endfor %}
             {% endfor %}

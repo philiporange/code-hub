@@ -17,7 +17,7 @@
 function searchProject() {
     const query = document.getElementById('search-input').value.trim();
     if (query) {
-        window.location.href = '/project/{{ project.name }}/search?q=' + encodeURIComponent(query);
+        window.location.href = '/project/{{ project.name|urlencode }}/search?q=' + encodeURIComponent(query);
     }
 }
 
@@ -79,7 +79,7 @@ document.getElementById('search-input').addEventListener('keypress', function(e)
         <div class="text-gray-400 text-sm">Files</div>
         <div class="text-lg font-medium">{{ project.file_count }}</div>
     </div>
-    <a href="/project/{{ project.name }}/stats" class="bg-gray-800 rounded-lg p-4 border border-gray-700 hover:bg-gray-700 hover:border-gray-600 transition-colors">
+    <a href="/project/{{ project.name|urlencode }}/stats" class="bg-gray-800 rounded-lg p-4 border border-gray-700 hover:bg-gray-700 hover:border-gray-600 transition-colors">
         <div class="text-gray-400 text-sm">Lines of Code</div>
         <div class="text-lg font-medium flex items-center gap-2">
             {{ "{:,}".format(project.lines_of_code) }}
@@ -107,7 +107,7 @@ document.getElementById('search-input').addEventListener('keypress', function(e)
     <h2 class="text-lg font-semibold mb-3">Keywords</h2>
     <div class="flex flex-wrap gap-2">
         {% for kw in keywords %}
-        <a href="/browse?keyword={{ kw }}"
+        <a href="/browse?keyword={{ kw|urlencode }}"
            class="bg-blue-900/30 border border-blue-700/50 text-blue-300 px-3 py-1 rounded-full text-sm hover:bg-blue-900/50">
             {{ kw }}
         </a>
@@ -228,7 +228,7 @@ document.getElementById('search-input').addEventListener('keypress', function(e)
                 <tr class="hover:bg-gray-700/50">
                     <td class="py-3 px-4">
                         {% if file.is_directory %}
-                        <a href="/project/{{ project.name }}/files/{{ file.path }}"
+                        <a href="/project/{{ project.name|urlencode }}/files/{{ file.path|urlencode }}"
                            class="flex items-center gap-3 text-blue-400 hover:text-blue-300">
                             <svg class="w-5 h-5 text-blue-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z"></path>
@@ -236,7 +236,7 @@ document.getElementById('search-input').addEventListener('keypress', function(e)
                             {{ file.name }}
                         </a>
                         {% else %}
-                        <a href="/project/{{ project.name }}/view/{{ file.path }}"
+                        <a href="/project/{{ project.name|urlencode }}/view/{{ file.path|urlencode }}"
                            class="flex items-center gap-3 text-gray-200 hover:text-white">
                             <svg class="w-5 h-5 text-gray-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                                 <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"></path>
@@ -313,7 +313,7 @@ document.getElementById('search-input').addEventListener('keypress', function(e)
     </div>
     <div id="usage-content" class="bg-gray-800 rounded-lg border border-gray-700 p-6 {% if not has_usage %}text-center text-gray-500{% endif %}">
         {% if has_usage %}
-        <p class="text-gray-400 text-sm">USAGE.md exists. <a href="/project/{{ project.name }}/view/USAGE.md" class="text-blue-400 hover:underline">View file</a></p>
+        <p class="text-gray-400 text-sm">USAGE.md exists. <a href="/project/{{ project.name|urlencode }}/view/USAGE.md" class="text-blue-400 hover:underline">View file</a></p>
         {% else %}
         <p>No USAGE.md available for this project.</p>
         {% endif %}
@@ -355,7 +355,7 @@ async function generateFile(type) {
     btn.classList.add('bg-gray-600', 'cursor-not-allowed');
 
     try {
-        const response = await fetch(`/api/projects/{{ project.name }}/generate/${type}`, {
+        const response = await fetch(`/api/projects/{{ project.name|urlencode }}/generate/${type}`, {
             method: 'POST'
         });
         const result = await response.json();

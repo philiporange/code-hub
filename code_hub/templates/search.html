@@ -34,7 +34,7 @@
 {% if results %}
 <div class="space-y-4">
     {% for result in results %}
-    <a href="/project/{{ result.project.name }}"
+    <a href="/project/{{ result.project.name|urlencode }}"
        class="block bg-gray-800 rounded-lg border border-gray-700 p-5 hover:border-gray-600 hover:bg-gray-800/80 transition-colors">
         <div class="flex items-start justify-between">
             <div class="flex-1">

@@ -10,7 +10,7 @@
         <span>/</span>
         <a href="/browse" class="hover:text-white">Projects</a>
         <span>/</span>
-        <a href="/project/{{ project.name }}" class="hover:text-white">{{ project.name }}</a>
+        <a href="/project/{{ project.name|urlencode }}" class="hover:text-white">{{ project.name }}</a>
         <span>/</span>
         <span class="text-gray-300">Stats</span>
     </div>
@@ -79,7 +79,7 @@ document.addEventListener('DOMContentLoaded', async function() {
     const tbody = document.getElementById('history-tbody');
 
     try {
-        const response = await fetch('/api/projects/{{ project.name }}/loc-history?limit=100');
+        const response = await fetch('/api/projects/{{ project.name|urlencode }}/loc-history?limit=100');
         const data = await response.json();
 
         loadingDiv.classList.add('hidden');

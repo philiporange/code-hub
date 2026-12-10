@@ -143,7 +143,7 @@
                         {% for project in changed_projects %}
                         <tr class="hover:bg-gray-700">
                             <td class="py-2">
-                                <a href="/project/{{ project.name }}" class="text-blue-400 hover:text-blue-300">
+                                <a href="/project/{{ project.name|urlencode }}" class="text-blue-400 hover:text-blue-300">
                                     {{ project.name }}
                                 </a>
                             </td>
@@ -157,12 +157,12 @@
                             <td class="py-2 text-gray-400 text-sm">{{ project.last_modified[:19] }}</td>
                             <td class="py-2 text-gray-400 text-sm">{{ project.scanned_at[:19] if project.scanned_at else '-' }}</td>
                             <td class="py-2">
-                                <button onclick="scanSingleProject('{{ project.name }}')"
+                                <button data-name="{{ project.name }}" onclick="scanSingleProject(this.dataset.name)"
                                         class="text-sm text-blue-400 hover:text-blue-300">
                                     Scan
                                 </button>
                                 <span class="mx-2 text-gray-600">|</span>
-                                <button onclick="generateDocs('{{ project.name }}')"
+                                <button data-name="{{ project.name }}" onclick="generateDocs(this.dataset.name)"
                                         class="text-sm text-green-400 hover:text-green-300">
                                     Generate Docs
                                 </button>
@@ -214,7 +214,7 @@
                         <td class="py-2">{{ log.projects_scanned }}</td>
                         <td class="py-2">
                             {% if log.errors %}
-                            <span class="text-red-400 cursor-pointer" onclick="alert('{{ log.errors|join('\\n') }}')">
+                            <span class="text-red-400 cursor-pointer" data-errors="{{ log.errors|join('\n') }}" onclick="alert(this.dataset.errors)">
                                 {{ log.errors|length }} error(s)
                             </span>
                             {% else %}
@@ -327,6 +327,12 @@ function showScanProgress(status) {
     const section = document.getElementById('scan-progress-section');
     section.classList.remove('hidden');
 
+    // Reset the UI left over from a previous run
+    document.getElementById('scan-status-title').textContent = 'Scan in Progress';
+    const bar = document.getElementById('progress-bar');
+    bar.classList.remove('bg-green-500', 'bg-red-500');
+    bar.classList.add('bg-blue-500');
+
     // Disable all scan buttons
     document.querySelectorAll('[id^="btn-"]').forEach(btn => {
         if (btn.id.includes('scan')) {
@@ -401,6 +407,10 @@ function escapeHtml(text) {
     const div = document.createElement('div');
     div.textContent = text;
     return div.innerHTML;
+}
+
+function escapeAttr(text) {
+    return escapeHtml(text).replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 }
 
 function connectToSSE() {
@@ -570,14 +580,14 @@ async function refreshChangedProjects() {
                 : '<span class="bg-yellow-600 text-xs px-2 py-1 rounded">CHANGED</span>';
 
             html += `<tr class="hover:bg-gray-700">
-                <td class="py-2"><a href="/project/${project.name}" class="text-blue-400 hover:text-blue-300">${escapeHtml(project.name)}</a></td>
+                <td class="py-2"><a href="/project/${escapeAttr(encodeURIComponent(project.name))}" class="text-blue-400 hover:text-blue-300">${escapeHtml(project.name)}</a></td>
                 <td class="py-2">${status}</td>
                 <td class="py-2 text-gray-400 text-sm">${project.last_modified.substring(0, 19)}</td>
                 <td class="py-2 text-gray-400 text-sm">${project.scanned_at ? project.scanned_at.substring(0, 19) : '-'}</td>
                 <td class="py-2">
-                    <button onclick="scanSingleProject('${escapeHtml(project.name)}')" class="text-sm text-blue-400 hover:text-blue-300">Scan</button>
+                    <button data-name="${escapeAttr(project.name)}" onclick="scanSingleProject(this.dataset.name)" class="text-sm text-blue-400 hover:text-blue-300">Scan</button>
                     <span class="mx-2 text-gray-600">|</span>
-                    <button onclick="generateDocs('${escapeHtml(project.name)}')" class="text-sm text-green-400 hover:text-green-300">Generate Docs</button>
+                    <button data-name="${escapeAttr(project.name)}" onclick="generateDocs(this.dataset.name)" class="text-sm text-green-400 hover:text-green-300">Generate Docs</button>
                 </td>
             </tr>`;
         }

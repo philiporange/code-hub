@@ -15,7 +15,7 @@
             {% if keyword %}
             <span class="text-blue-400">{{ keyword }}</span>
             {% endif %}
-            <a href="/browse?sort={{ sort }}" class="text-gray-500 hover:text-white ml-2">(clear)</a>
+            <a href="/browse?sort={{ sort|urlencode }}" class="text-gray-500 hover:text-white ml-2">(clear)</a>
         </div>
         {% endif %}
     </div>
@@ -27,7 +27,7 @@
                     class="bg-gray-700 border border-gray-600 text-white px-3 py-1.5 rounded text-sm focus:outline-none focus:ring-2 focus:ring-blue-500">
                 <option value="name" {% if sort == 'name' %}selected{% endif %}>Name</option>
                 <option value="recent" {% if sort == 'recent' %}selected{% endif %}>Recently Modified</option>
-                <option value="created" {% if sort == 'created' %}selected{% endif %}>Oldest First</option>
+                <option value="created" {% if sort == 'created' %}selected{% endif %}>Recently Created</option>
                 <option value="loc" {% if sort == 'loc' %}selected{% endif %}>Lines of Code</option>
                 <option value="files" {% if sort == 'files' %}selected{% endif %}>File Count</option>
             </select>
@@ -47,7 +47,7 @@ function updateSort(value) {
 {% if projects %}
 <div class="grid gap-4">
     {% for project in projects %}
-    <a href="/project/{{ project.name }}"
+    <a href="/project/{{ project.name|urlencode }}"
        class="block bg-gray-800 rounded-lg border border-gray-700 p-4 hover:border-gray-600 hover:bg-gray-800/80 transition-colors">
         <div class="flex items-start justify-between">
             <div class="flex-1 min-w-0">
@@ -88,7 +88,7 @@ function updateSort(value) {
 {% if total_pages > 1 %}
 <div class="flex justify-center gap-2 mt-8">
     {% if page > 1 %}
-    <a href="/browse?page={{ page - 1 }}&sort={{ sort }}{% if language %}&language={{ language }}{% endif %}{% if keyword %}&keyword={{ keyword }}{% endif %}"
+    <a href="/browse?page={{ page - 1 }}&sort={{ sort|urlencode }}{% if language %}&language={{ language|urlencode }}{% endif %}{% if keyword %}&keyword={{ keyword|urlencode }}{% endif %}"
        class="bg-gray-800 border border-gray-700 px-4 py-2 rounded hover:bg-gray-700">
         Previous
     </a>
@@ -99,7 +99,7 @@ function updateSort(value) {
     </span>
 
     {% if page < total_pages %}
-    <a href="/browse?page={{ page + 1 }}&sort={{ sort }}{% if language %}&language={{ language }}{% endif %}{% if keyword %}&keyword={{ keyword }}{% endif %}"
+    <a href="/browse?page={{ page + 1 }}&sort={{ sort|urlencode }}{% if language %}&language={{ language|urlencode }}{% endif %}{% if keyword %}&keyword={{ keyword|urlencode }}{% endif %}"
        class="bg-gray-800 border border-gray-700 px-4 py-2 rounded hover:bg-gray-700">
         Next
     </a>
@@ -110,7 +110,7 @@ function updateSort(value) {
 {% else %}
 <div class="text-center py-12">
     <div class="text-gray-400 text-lg mb-4">No projects found</div>
-    <p class="text-gray-500">Run <code class="bg-gray-800 px-2 py-1 rounded">python cli.py scan</code> to discover projects</p>
+    <p class="text-gray-500">Run <code class="bg-gray-800 px-2 py-1 rounded">code-hub scan</code> to discover projects</p>
 </div>
 {% endif %}
 {% endblock %}

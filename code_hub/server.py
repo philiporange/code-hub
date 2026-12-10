@@ -6,16 +6,24 @@ remote address and recent commit history (linked to GitHub) as update info.
 Includes admin functionality for initiating scans, bulk-generating missing docs
 (README, USAGE, METADATA), viewing changed projects, and tracking LOC history.
 Long-running operations (scans, bulk generation) run in background threads with
-live progress via SSE.
+live progress via SSE; progress is handed to each subscriber's event loop with
+call_soon_threadsafe, and a crashed task always ends the run so the manager
+never stays stuck in "running". Each background run finishes by updating the
+search index for new or changed projects.
 
-Scanning uses DocumentationGenerator.save_to_database() to properly load
-METADATA.json content (descriptions, keywords, modules, frameworks) into the
-database, ensuring consistency with CLI scanning.
+Scanning uses DocumentationGenerator.save_scan() to load METADATA.json content
+(descriptions, keywords, modules, frameworks) into the database and record LOC
+history, ensuring consistency with CLI scanning. Docs generated from the web UI
+are rescanned, saved and indexed immediately.
+
+Per-project deep search runs grep in a worker thread (NUL-separated output,
+excluded directories skipped); slow filesystem walks also run off the event loop.
 """
 import asyncio
 import json
 import logging
 import re
+import subprocess
 import threading
 import time
 from collections import deque
@@ -139,7 +147,7 @@ class ScanProgress:
             "progress_percent": round(self.scanned_count / max(self.total_projects, 1) * 100, 1),
             "started_at": self.started_at.isoformat() if self.started_at else None,
             "completed_at": self.completed_at.isoformat() if self.completed_at else None,
-            "errors": self.errors,
+            "errors": list(self.errors),
             "error_count": len(self.errors)
         }
 
@@ -151,7 +159,8 @@ class ScanTaskManager:
         self.current_scan: Optional[ScanProgress] = None
         self.scan_history: deque = deque(maxlen=10)
         self._lock = threading.Lock()
-        self._subscribers: List[asyncio.Queue] = []
+        self._subscribers_lock = threading.Lock()
+        self._subscribers: List[tuple] = []
 
     def start_scan(self, scan_type: str, total_projects: int = 0) -> ScanProgress:
         """Start a new scan, returning the progress tracker."""
@@ -231,26 +240,42 @@ class ScanTaskManager:
             return self.current_scan is not None and self.current_scan.status == "running"
 
     async def subscribe(self) -> asyncio.Queue:
-        """Subscribe to scan updates."""
+        """Subscribe to scan updates on the calling coroutine's event loop."""
         queue = asyncio.Queue()
-        self._subscribers.append(queue)
+        loop = asyncio.get_running_loop()
+        with self._subscribers_lock:
+            self._subscribers.append((loop, queue))
         return queue
 
     def unsubscribe(self, queue: asyncio.Queue):
         """Unsubscribe from scan updates."""
-        if queue in self._subscribers:
-            self._subscribers.remove(queue)
+        with self._subscribers_lock:
+            self._subscribers = [(l, q) for l, q in self._subscribers if q is not queue]
 
     def _notify_subscribers(self):
-        """Notify all subscribers of an update."""
+        """Notify all subscribers of an update.
+
+        May be called from any thread (background scans included), so each
+        payload is scheduled onto the subscriber's own event loop. Subscribers
+        whose loop has closed are dropped.
+        """
         status = self.current_scan.to_dict() if self.current_scan else None
         logs = list(self.current_scan.log_messages)[-20:] if self.current_scan else []
+        payload = {"status": status, "logs": logs}
 
-        for queue in self._subscribers:
+        with self._subscribers_lock:
+            subscribers = list(self._subscribers)
+
+        dead = []
+        for loop, queue in subscribers:
             try:
-                queue.put_nowait({"status": status, "logs": logs})
-            except asyncio.QueueFull:
-                pass
+                loop.call_soon_threadsafe(queue.put_nowait, payload)
+            except RuntimeError:
+                dead.append(queue)
+
+        if dead:
+            with self._subscribers_lock:
+                self._subscribers = [(l, q) for l, q in self._subscribers if q not in dead]
 
 
 # Global scan task manager
@@ -491,11 +516,8 @@ async def list_project_files(
     # Filter by directory if specified
     if dir:
         dir = dir.rstrip('/')
-        # Get files in this directory (not subdirectories)
-        query = query.where(
-            (ProjectFile.path.startswith(dir + '/')) |
-            (ProjectFile.path == dir)
-        )
+        # SQLite LIKE is case-insensitive, so rows are re-checked below
+        query = query.where(ProjectFile.path.startswith(dir + '/'))
 
     files = []
     seen_dirs = set()
@@ -503,7 +525,9 @@ async def list_project_files(
     for f in query.order_by(ProjectFile.path):
         rel_path = f.path
         if dir:
-            rel_path = f.path[len(dir) + 1:] if f.path.startswith(dir + '/') else f.path
+            if not f.path.startswith(dir + '/'):
+                continue
+            rel_path = f.path[len(dir) + 1:]
 
         # Check if this is in a subdirectory
         if '/' in rel_path:
@@ -550,9 +574,10 @@ async def get_file_content(name: str, file_path: str):
     except ProjectFile.DoesNotExist:
         raise HTTPException(status_code=404, detail="File not found")
 
-    # Read file content from disk
-    full_path = Path(project.path) / file_path
-    if not full_path.exists():
+    # Read file content from disk, refusing anything that resolves outside the project
+    project_root = Path(project.path).resolve()
+    full_path = (project_root / file_path).resolve()
+    if not full_path.is_relative_to(project_root) or not full_path.is_file():
         raise HTTPException(status_code=404, detail="File not found on disk")
 
     # Check file size (limit to 1MB for viewing)
@@ -584,6 +609,19 @@ class GenerateResponse(BaseModel):
     content: Optional[str] = None
 
 
+def _rescan_and_index(project_path: Path):
+    """Rescan a project after a doc was written so the DB and search index see it."""
+    from code_hub.generator import DocumentationGenerator
+    from code_hub.scanner import ProjectScanner
+
+    scanned = ProjectScanner().scan_project(project_path)
+    db_project, _ = DocumentationGenerator().save_scan(scanned)
+    try:
+        get_indexer().index_project(db_project)
+    except Exception as e:
+        logger.warning(f"Indexing {db_project.name} failed: {e}")
+
+
 @app.post("/api/projects/{name}/generate/readme", response_model=GenerateResponse)
 def generate_readme(name: str):
     """Generate README.md for a project using Claude."""
@@ -613,10 +651,7 @@ def generate_readme(name: str):
             generator = DocumentationGenerator()
             content = generator._clean_markdown_content(response.content)
             readme_path.write_text(content)
-
-            # Update database
-            project.readme_content = content
-            project.save()
+            _rescan_and_index(project_path)
 
             return GenerateResponse(
                 success=True,
@@ -665,6 +700,7 @@ def generate_usage(name: str):
             generator = DocumentationGenerator()
             content = generator._clean_markdown_content(response.content)
             usage_path.write_text(content)
+            _rescan_and_index(project_path)
 
             return GenerateResponse(
                 success=True,
@@ -700,17 +736,117 @@ class DeepSearchResponse(BaseModel):
     matches: List[DeepSearchMatch]
 
 
+DEEP_SEARCH_INCLUDES = [
+    '*.py', '*.js', '*.ts', '*.jsx', '*.tsx',
+    '*.java', '*.c', '*.cpp', '*.h', '*.hpp',
+    '*.go', '*.rs', '*.rb', '*.php',
+    '*.html', '*.css', '*.scss', '*.sass',
+    '*.json', '*.yaml', '*.yml', '*.toml',
+    '*.xml', '*.md', '*.txt', '*.sh',
+    '*.sql', '*.lua', '*.swift', '*.kt',
+    '*.scala', '*.r', '*.R', '*.jl',
+]
+
+DEEP_SEARCH_LANGUAGES = {
+    '.py': 'python', '.js': 'javascript', '.ts': 'typescript',
+    '.jsx': 'javascript', '.tsx': 'typescript', '.java': 'java',
+    '.c': 'c', '.cpp': 'cpp', '.h': 'c', '.hpp': 'cpp',
+    '.go': 'go', '.rs': 'rust', '.rb': 'ruby', '.php': 'php',
+    '.html': 'html', '.css': 'css', '.json': 'json',
+    '.yaml': 'yaml', '.yml': 'yaml', '.md': 'markdown',
+    '.sh': 'bash', '.sql': 'sql'
+}
+
+_GREP_LINE_PATTERN = re.compile(r'^(\d+)([:-])(.*)$')
+
+
+def _run_deep_search(project_path: Path, q: str, limit: int, context: int) -> DeepSearchResponse:
+    """Run grep over a project and parse its output into at most `limit` matches.
+
+    grep is run with --null, so every output line is `path\\0<num>:<text>` for a
+    match or `path\\0<num>-<text>` for a context line; `--` separates groups.
+    Context lines between two matches are split: the earlier match keeps the
+    leading `context` lines as context_after and the later match receives the
+    trailing `context` lines as context_before. An invalid pattern raises a
+    400 carrying grep's error message.
+    """
+    cmd = ['grep', '-rnIs', '--null', f'-C{context}']
+    cmd += [f'--include={pattern}' for pattern in DEEP_SEARCH_INCLUDES]
+    cmd += [f'--exclude-dir={pattern}' for pattern in settings.exclude_dirs]
+    cmd += ['-e', q, str(project_path)]
+
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, errors='replace',
+                                timeout=30, cwd=project_path)
+    except subprocess.TimeoutExpired:
+        raise HTTPException(status_code=408, detail="Search timed out")
+
+    if result.returncode == 2 and result.stderr.strip():
+        raise HTTPException(status_code=400, detail=result.stderr.strip())
+
+    root = str(project_path).rstrip('/') + '/'
+    matches: List[DeepSearchMatch] = []
+    current: Optional[dict] = None
+    current_file: Optional[str] = None
+    pending: List[str] = []
+
+    def finish():
+        if current is not None and len(matches) < limit:
+            current['context_after'] = pending[:context]
+            matches.append(DeepSearchMatch(**current))
+
+    for line in result.stdout.split('\n'):
+        if len(matches) >= limit:
+            break
+
+        if '\0' not in line:
+            # Group separator (`--`) or trailing blank line
+            finish()
+            current, current_file, pending = None, None, []
+            continue
+
+        filepath, rest = line.split('\0', 1)
+        parsed = _GREP_LINE_PATTERN.match(rest)
+        if not parsed:
+            continue
+        linenum, sep, content = parsed.groups()
+
+        if filepath != current_file:
+            finish()
+            current, current_file, pending = None, filepath, []
+
+        if sep == '-':
+            pending.append(content)
+            continue
+
+        finish()
+        if len(matches) >= limit:
+            break
+
+        rel_path = filepath[len(root):] if filepath.startswith(root) else filepath
+        current = {
+            'file_path': rel_path,
+            'file_name': Path(rel_path).name,
+            'line_number': int(linenum),
+            'line_content': content,
+            'context_before': pending[-context:] if context else [],
+            'language': DEEP_SEARCH_LANGUAGES.get(Path(rel_path).suffix.lower())
+        }
+        pending = []
+
+    finish()
+
+    return DeepSearchResponse(query=q, total_matches=len(matches), matches=matches)
+
+
 @app.get("/api/projects/{name}/search", response_model=DeepSearchResponse)
 async def deep_search_project(
     name: str,
     q: str = Query(..., min_length=1),
-    limit: int = Query(100, le=500),
-    context: int = Query(2, le=5)
+    limit: int = Query(100, ge=1, le=500),
+    context: int = Query(2, ge=0, le=5)
 ):
-    """Search within project files using grep."""
-    import subprocess
-    import shlex
-
+    """Search within project files using grep (run in a worker thread)."""
     try:
         project = Project.get(Project.name == name)
     except Project.DoesNotExist:
@@ -720,134 +856,10 @@ async def deep_search_project(
     if not project_path.exists():
         raise HTTPException(status_code=404, detail="Project path not found")
 
-    # Build grep command with context lines
-    # Using grep -rn for recursive search with line numbers
-    # -I to skip binary files, --include for common code files
     try:
-        cmd = [
-            'grep', '-rn', '-I',
-            f'-C{context}',  # Context lines before and after
-            '--include=*.py', '--include=*.js', '--include=*.ts', '--include=*.jsx', '--include=*.tsx',
-            '--include=*.java', '--include=*.c', '--include=*.cpp', '--include=*.h', '--include=*.hpp',
-            '--include=*.go', '--include=*.rs', '--include=*.rb', '--include=*.php',
-            '--include=*.html', '--include=*.css', '--include=*.scss', '--include=*.sass',
-            '--include=*.json', '--include=*.yaml', '--include=*.yml', '--include=*.toml',
-            '--include=*.xml', '--include=*.md', '--include=*.txt', '--include=*.sh',
-            '--include=*.sql', '--include=*.lua', '--include=*.swift', '--include=*.kt',
-            '--include=*.scala', '--include=*.r', '--include=*.R', '--include=*.jl',
-            '--',  # End of options
-            q,
-            str(project_path)
-        ]
-
-        result = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            timeout=30,
-            cwd=project_path
-        )
-
-        # Parse grep output
-        matches = []
-        current_match = None
-        current_context_before = []
-        current_context_after = []
-
-        # Grep with context outputs in format:
-        # file:linenum:content (for matches, uses : before and after line number)
-        # file-linenum-content (for context, uses - before and after line number)
-        # -- (separator between match groups)
-
-        # Regex patterns to match from the end (line number is always numeric)
-        # Match line: filepath:linenum:content
-        match_pattern = re.compile(r'^(.+?):(\d+):(.*)$')
-        # Context line: filepath-linenum-content
-        context_pattern = re.compile(r'^(.+?)-(\d+)-(.*)$')
-
-        # Language detection map
-        lang_map = {
-            '.py': 'python', '.js': 'javascript', '.ts': 'typescript',
-            '.jsx': 'javascript', '.tsx': 'typescript', '.java': 'java',
-            '.c': 'c', '.cpp': 'cpp', '.h': 'c', '.hpp': 'cpp',
-            '.go': 'go', '.rs': 'rust', '.rb': 'ruby', '.php': 'php',
-            '.html': 'html', '.css': 'css', '.json': 'json',
-            '.yaml': 'yaml', '.yml': 'yaml', '.md': 'markdown',
-            '.sh': 'bash', '.sql': 'sql'
-        }
-
-        lines = result.stdout.split('\n')
-        for line in lines:
-            if len(matches) >= limit:
-                break
-
-            if line == '--' or line == '':
-                # End of a match group - save current match
-                if current_match:
-                    current_match['context_after'] = current_context_after[:context]
-                    matches.append(DeepSearchMatch(**current_match))
-                    current_match = None
-                    current_context_before = []
-                    current_context_after = []
-                continue
-
-            # Try to parse as a match line first (uses : separator)
-            match_result = match_pattern.match(line)
-            if match_result:
-                filepath, linenum_str, content = match_result.groups()
-                try:
-                    linenum = int(linenum_str)
-
-                    # Make path relative to project
-                    if filepath.startswith(str(project_path)):
-                        filepath = filepath[len(str(project_path)) + 1:]
-
-                    # Save previous match if exists
-                    if current_match:
-                        current_match['context_after'] = current_context_after[:context]
-                        matches.append(DeepSearchMatch(**current_match))
-
-                    ext = Path(filepath).suffix.lower()
-                    current_match = {
-                        'file_path': filepath,
-                        'file_name': Path(filepath).name,
-                        'line_number': linenum,
-                        'line_content': content,
-                        'context_before': current_context_before[-context:] if current_context_before else [],
-                        'language': lang_map.get(ext)
-                    }
-                    current_context_before = []
-                    current_context_after = []
-                except ValueError:
-                    pass
-                continue
-
-            # Try to parse as context line (uses - separator)
-            context_result = context_pattern.match(line)
-            if context_result:
-                filepath, linenum_str, content = context_result.groups()
-                try:
-                    int(linenum_str)  # Validate it's a number
-                    if current_match:
-                        current_context_after.append(content)
-                    else:
-                        current_context_before.append(content)
-                except ValueError:
-                    pass
-
-        # Don't forget last match
-        if current_match:
-            current_match['context_after'] = current_context_after[:context]
-            matches.append(DeepSearchMatch(**current_match))
-
-        return DeepSearchResponse(
-            query=q,
-            total_matches=len(matches),
-            matches=matches
-        )
-
-    except subprocess.TimeoutExpired:
-        raise HTTPException(status_code=408, detail="Search timed out")
+        return await asyncio.to_thread(_run_deep_search, project_path, q, limit, context)
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Deep search error: {e}")
         raise HTTPException(status_code=500, detail=f"Search error: {str(e)}")
@@ -997,10 +1009,13 @@ class SchedulerStatusResponse(BaseModel):
 # Admin API Routes
 @app.get("/api/admin/changed-projects", response_model=List[ChangedProjectResponse])
 async def get_changed_projects():
-    """Get list of projects that have changed since last scan."""
+    """Get list of projects that have changed since last scan.
+
+    The filesystem walk runs in a worker thread to keep the event loop free.
+    """
     from code_hub.scanner import get_changed_projects as find_changed
 
-    changed = find_changed()
+    changed = await asyncio.to_thread(find_changed)
 
     # Get known projects from DB
     known_projects = {p.path: p for p in Project.select()}
@@ -1021,6 +1036,66 @@ async def get_changed_projects():
     return results
 
 
+def _run_background_task(target, *args):
+    """Thread entry point that guarantees a background task ends its run.
+
+    Any exception escaping `target` is logged, recorded on the scan manager and
+    ends the run as failed, so the manager never stays stuck in "running". The
+    thread's database connection is always closed afterwards.
+    """
+    try:
+        target(*args)
+    except Exception as e:
+        logger.exception(f"Background task {target.__name__} failed")
+        if scan_manager.is_running():
+            scan_manager.add_error(f"Task failed: {e}")
+            scan_manager.complete_scan(success=False)
+    finally:
+        if not db.is_closed():
+            db.close()
+
+
+def _start_background_task(scan_type: str, total_projects: int, target, *args) -> str:
+    """Register a new run with the scan manager and start it in a daemon thread.
+
+    Returns the scan id; a concurrent run (including a lost race) raises 409.
+    """
+    try:
+        progress = scan_manager.start_scan(scan_type, total_projects=total_projects)
+    except ValueError as e:
+        raise HTTPException(status_code=409, detail=str(e))
+
+    threading.Thread(
+        target=_run_background_task,
+        args=(target, *args),
+        daemon=True
+    ).start()
+    return progress.scan_id
+
+
+def _update_search_index():
+    """Index new or changed projects after a background run, logging start and end only."""
+    scan_manager.update_progress(current_project="", log_message="Updating search index...")
+    indexed = {"total": 0}
+
+    def on_progress(message: str, current: int, total: int):
+        indexed["total"] = total
+        scan_manager.update_progress(current_project=message)
+
+    try:
+        get_indexer().index_all(on_progress=on_progress)
+        scan_manager.update_progress(
+            current_project="",
+            log_message=f"Search index updated ({indexed['total']} projects indexed)"
+        )
+    except Exception as e:
+        scan_manager.update_progress(
+            current_project="",
+            log_message=f"Search index update failed: {e}",
+            level="warning"
+        )
+
+
 def _run_scan_in_background(scan_type: str, project_paths: List[Path] = None,
                             single_project: str = None, regenerate_metadata: bool = False):
     """Run scan in background thread with progress updates.
@@ -1033,7 +1108,6 @@ def _run_scan_in_background(scan_type: str, project_paths: List[Path] = None,
     """
     from code_hub.scanner import ProjectScanner, get_changed_projects, detect_and_apply_renames
     from code_hub.generator import DocumentationGenerator
-    from code_hub.models import Project, LOCHistory, ScanLog
 
     # Lazy import to avoid circular imports and only load when needed
     claude_wrapper = None
@@ -1078,6 +1152,7 @@ def _run_scan_in_background(scan_type: str, project_paths: List[Path] = None,
 
     if total == 0:
         scan_manager.update_progress(log_message="No projects to scan")
+        _update_search_index()
         scan_manager.complete_scan(success=True)
         return
 
@@ -1131,14 +1206,14 @@ def _run_scan_in_background(scan_type: str, project_paths: List[Path] = None,
                         if response.success and response.content.strip():
                             # Parse and save metadata
                             try:
-                                metadata = json.loads(response.content)
+                                metadata = generator._parse_metadata(response.content, scanned)
                                 metadata_path.write_text(json.dumps(metadata, indent=2))
                                 scan_manager.update_progress(
                                     log_message=f"  METADATA saved for {project_name}"
                                 )
-                                # Update scanned object so save_to_database picks it up
+                                # Update scanned object so save_scan picks it up
                                 scanned.existing_metadata = metadata
-                            except json.JSONDecodeError as e:
+                            except ValueError as e:
                                 scan_manager.update_progress(
                                     log_message=f"  METADATA parse error for {project_name}: {e}",
                                     level="warning"
@@ -1154,36 +1229,15 @@ def _run_scan_in_background(scan_type: str, project_paths: List[Path] = None,
                             level="warning"
                         )
 
-            # Check if project already exists to track LOC changes
-            path_str = str(project_path)
-            old_loc = None
-            try:
-                existing_project = Project.get(Project.path == path_str)
-                old_loc = existing_project.lines_of_code
-                is_new_project = False
-            except Project.DoesNotExist:
-                is_new_project = True
+            # save_scan() loads METADATA.json into the database (short_description,
+            # keywords, modules, etc.) and records LOC history when new or changed
+            project, old_loc = generator.save_scan(scanned)
 
-            # Use generator.save_to_database() which properly loads METADATA.json
-            # into the database (short_description, keywords, modules, etc.)
-            project = generator.save_to_database(scanned)
-
-            # Record LOC history if changed or new
-            if is_new_project:
-                LOCHistory.create(
-                    project=project,
-                    lines_of_code=project.lines_of_code,
-                    file_count=project.file_count
-                )
+            if old_loc is None:
                 scan_manager.update_progress(
                     log_message=f"  {project_name}: NEW ({project.lines_of_code} LOC)"
                 )
-            elif old_loc is not None and project.lines_of_code != old_loc:
-                LOCHistory.create(
-                    project=project,
-                    lines_of_code=project.lines_of_code,
-                    file_count=project.file_count
-                )
+            elif project.lines_of_code != old_loc:
                 scan_manager.update_progress(
                     log_message=f"  {project_name}: {old_loc} -> {project.lines_of_code} LOC"
                 )
@@ -1201,6 +1255,8 @@ def _run_scan_in_background(scan_type: str, project_paths: List[Path] = None,
         current_project="",
         log_message=f"Scan complete: {scanned_count}/{total} projects"
     )
+
+    _update_search_index()
 
     # Save scan log
     scan_log.completed_at = datetime.now()
@@ -1295,7 +1351,8 @@ def _run_generate_missing_in_background(gen_readme: bool, gen_usage: bool, gen_m
             try:
                 response = claude.generate_metadata(project_path)
                 if response.success and response.content.strip():
-                    metadata = json.loads(response.content)
+                    scanned = scanner.scan_project(project_path)
+                    metadata = generator._parse_metadata(response.content, scanned)
                     (project_path / 'METADATA.json').write_text(json.dumps(metadata, indent=2))
                     scan_manager.update_progress(log_message=f"  METADATA saved for {project_name}")
                     generated_count += 1
@@ -1362,6 +1419,7 @@ def _run_generate_missing_in_background(gen_readme: bool, gen_usage: bool, gen_m
         current_project="",
         log_message=f"Generation complete: {generated_count} files generated, {len(errors)} errors"
     )
+    _update_search_index()
     scan_manager.complete_scan(success=len(errors) == 0)
 
 
@@ -1375,18 +1433,13 @@ async def trigger_generate_missing(options: Optional[GenerateMissingOptions] = N
     if not opts.readme and not opts.usage and not opts.metadata:
         raise HTTPException(status_code=400, detail="At least one doc type must be selected")
 
-    # Count projects with missing docs
     total = Project.select().count()
-    scan_manager.start_scan("generate", total_projects=total)
-
-    thread = threading.Thread(
-        target=_run_generate_missing_in_background,
-        args=(opts.readme, opts.usage, opts.metadata),
-        daemon=True
+    scan_id = _start_background_task(
+        "generate", total, _run_generate_missing_in_background,
+        opts.readme, opts.usage, opts.metadata
     )
-    thread.start()
 
-    return {"message": "Generation started", "scan_id": scan_manager.current_scan.scan_id}
+    return {"message": "Generation started", "scan_id": scan_id}
 
 
 @app.post("/api/admin/scan/incremental")
@@ -1397,19 +1450,12 @@ async def trigger_incremental_scan(options: Optional[ScanOptions] = None):
 
     regenerate_metadata = options.regenerate_metadata if options else False
 
-    from code_hub.scanner import get_changed_projects
-    changed = get_changed_projects()
-
-    scan_manager.start_scan("incremental", total_projects=len(changed))
-
-    thread = threading.Thread(
-        target=_run_scan_in_background,
-        args=("incremental", changed, None, regenerate_metadata),
-        daemon=True
+    scan_id = _start_background_task(
+        "incremental", 0, _run_scan_in_background,
+        "incremental", None, None, regenerate_metadata
     )
-    thread.start()
 
-    return {"message": "Incremental scan started", "scan_id": scan_manager.current_scan.scan_id}
+    return {"message": "Incremental scan started", "scan_id": scan_id}
 
 
 @app.post("/api/admin/scan/full")
@@ -1420,20 +1466,12 @@ async def trigger_full_scan(options: Optional[ScanOptions] = None):
 
     regenerate_metadata = options.regenerate_metadata if options else False
 
-    from code_hub.scanner import ProjectScanner
-    scanner = ProjectScanner()
-    project_count = len(list(scanner.discover_projects()))
-
-    scan_manager.start_scan("full", total_projects=project_count)
-
-    thread = threading.Thread(
-        target=_run_scan_in_background,
-        args=("full", None, None, regenerate_metadata),
-        daemon=True
+    scan_id = _start_background_task(
+        "full", 0, _run_scan_in_background,
+        "full", None, None, regenerate_metadata
     )
-    thread.start()
 
-    return {"message": "Full scan started", "scan_id": scan_manager.current_scan.scan_id}
+    return {"message": "Full scan started", "scan_id": scan_id}
 
 
 @app.post("/api/admin/scan/project/{name}")
@@ -1453,16 +1491,12 @@ async def scan_single_project(name: str, options: Optional[ScanOptions] = None):
         if not project_path.exists():
             raise HTTPException(status_code=404, detail="Project not found")
 
-    scan_manager.start_scan("single", total_projects=1)
-
-    thread = threading.Thread(
-        target=_run_scan_in_background,
-        args=("single", None, name, regenerate_metadata),
-        daemon=True
+    scan_id = _start_background_task(
+        "single", 1, _run_scan_in_background,
+        "single", None, name, regenerate_metadata
     )
-    thread.start()
 
-    return {"message": f"Scan started for {name}", "scan_id": scan_manager.current_scan.scan_id}
+    return {"message": f"Scan started for {name}", "scan_id": scan_id}
 
 
 @app.get("/api/admin/scan/status")
@@ -1705,6 +1739,7 @@ async def project_deep_search_page(request: Request, name: str, q: str = ""):
 
         grouped_matches = []
         total_matches = 0
+        error = None
 
         if q:
             try:
@@ -1729,10 +1764,11 @@ async def project_deep_search_page(request: Request, name: str, q: str = ""):
                     })
 
                 grouped_matches = list(file_groups.values())
-            except HTTPException:
-                pass
+            except HTTPException as e:
+                error = e.detail
             except Exception as e:
                 logger.error(f"Deep search page error: {e}")
+                error = "Search failed"
 
         return templates.TemplateResponse(
             "deep_search.html",
@@ -1741,7 +1777,8 @@ async def project_deep_search_page(request: Request, name: str, q: str = ""):
                 "project": project,
                 "query": q,
                 "grouped_matches": grouped_matches,
-                "total_matches": total_matches
+                "total_matches": total_matches,
+                "error": error
             }
         )
 
@@ -1820,6 +1857,19 @@ async def view_file_page(
         except Project.DoesNotExist:
             raise HTTPException(status_code=404, detail="Project not found")
 
+        # Build breadcrumb
+        breadcrumbs = [{"name": project.name, "path": ""}]
+        parts = file_path.split('/')
+        current_path = ""
+        for i, part in enumerate(parts):
+            current_path = f"{current_path}/{part}" if current_path else part
+            is_file = i == len(parts) - 1
+            breadcrumbs.append({
+                "name": part,
+                "path": current_path,
+                "is_file": is_file
+            })
+
         try:
             file_content = await get_file_content(name=name, file_path=file_path)
         except HTTPException as e:
@@ -1829,8 +1879,11 @@ async def view_file_page(
                     "request": request,
                     "project": project,
                     "file_path": file_path,
+                    "breadcrumbs": breadcrumbs,
+                    "format_file_size": format_file_size,
                     "error": e.detail
-                }
+                },
+                status_code=e.status_code
             )
 
         # Parse line highlighting
@@ -1854,19 +1907,6 @@ async def view_file_page(
                 file_content.name,
                 hl_lines=highlight_lines
             )
-
-        # Build breadcrumb
-        breadcrumbs = [{"name": project.name, "path": ""}]
-        parts = file_path.split('/')
-        current_path = ""
-        for i, part in enumerate(parts):
-            current_path = f"{current_path}/{part}" if current_path else part
-            is_file = i == len(parts) - 1
-            breadcrumbs.append({
-                "name": part,
-                "path": current_path,
-                "is_file": is_file
-            })
 
         return templates.TemplateResponse(
             "file_view.html",
@@ -1972,6 +2012,7 @@ async def browse_page(
     """Browse projects page."""
     if templates:
         per_page = 50
+        page = max(page, 1)
         offset = (page - 1) * per_page
 
         query = Project.select()
@@ -2023,7 +2064,7 @@ def run_server(host: str = None, port: int = None):
     """Run the server."""
     import uvicorn
     uvicorn.run(
-        "server:app",
+        "code_hub.server:app",
         host=host or settings.server_host,
         port=port or settings.server_port,
         reload=False
