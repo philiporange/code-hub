@@ -1,9 +1,12 @@
 """Full-text and vector indexing for projects.
 
 The indexer writes SQLite FTS rows and ChromaDB vector embeddings for projects,
-then exposes full-text, semantic, and hybrid search. Hybrid search treats the
-semantic index as optional so FTS results remain available if embedding
-dependencies or vector storage are temporarily unavailable.
+then exposes full-text, semantic, and hybrid search. Indexing records indexed_at
+without touching updated_at so incremental runs only pick up changed projects,
+replaces a project's module vectors wholesale, and remove_project() clears both
+indexes for deleted projects. Hybrid search treats the semantic index as
+optional so FTS results remain available if embedding dependencies or vector
+storage are temporarily unavailable.
 """
 import logging
 from datetime import datetime
@@ -66,7 +69,8 @@ class Indexer:
                 readme=project.readme_content or ""
             )
 
-            # Index modules
+            # Module rows are recreated on every save, so drop stale vectors first
+            vs.delete_modules_for_project(str(project.id))
             for module in project.modules:
                 vs.add_module(
                     module_id=f"{project.id}_{module.id}",
@@ -79,11 +83,26 @@ class Indexer:
         except Exception as e:
             logger.warning(f"Vector indexing error for {project.name}: {e}")
 
-        # Mark as indexed
-        project.indexed_at = datetime.now()
-        project.save()
+        # Mark as indexed without bumping updated_at (Project.save() would)
+        indexed_at = datetime.now()
+        Project.update(indexed_at=indexed_at).where(Project.id == project.id).execute()
+        project.indexed_at = indexed_at
 
         logger.debug(f"Indexed project: {project.name}")
+
+    def remove_project(self, project_id: int):
+        """Remove a project from the FTS index and the vector store."""
+        try:
+            ProjectFTS.delete().where(ProjectFTS.rowid == project_id).execute()
+        except Exception as e:
+            logger.warning(f"FTS removal error for project {project_id}: {e}")
+
+        try:
+            vs = self._get_vector_store()
+            vs.delete_project(str(project_id))
+            vs.delete_modules_for_project(str(project_id))
+        except Exception as e:
+            logger.warning(f"Vector removal error for project {project_id}: {e}")
 
     def index_all(
         self,

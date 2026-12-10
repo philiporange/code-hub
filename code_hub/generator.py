@@ -2,8 +2,10 @@
 
 Generates README, METADATA.json, and USAGE documentation for projects using Claude.
 Handles parsing Claude responses, saving files, and updating database records
-(including project files and git commit history). Uses atomic database operations
-to avoid race conditions during concurrent operations.
+(including project files and git commit history). save_to_database() validates
+METADATA.json defensively and falls back to scanned values; save_scan() wraps it
+and records LOC history, and is the single entry point used by scans. Uses atomic
+database operations to avoid race conditions during concurrent operations.
 """
 import json
 import re
@@ -15,7 +17,10 @@ import logging
 
 from code_hub.claude_wrapper import ClaudeWrapper, ClaudeResponse
 from code_hub.scanner import ProjectScanner, ScannedProject, replace_project_commits
-from code_hub.models import Project, Module, ProjectFile, Keyword, ProjectKeyword, Dependency, db
+from code_hub.models import (
+    Project, Module, ProjectFile, Keyword, ProjectKeyword, Dependency, LOCHistory, db,
+    refresh_keyword_counts
+)
 from code_hub.config import settings
 
 logger = logging.getLogger(__name__)
@@ -255,9 +260,13 @@ class DocumentationGenerator:
         return metadata
 
     def save_to_database(self, project: ScannedProject) -> Project:
-        """Save or update project in database."""
-        # Read current files
-        readme_content = None
+        """Save or update project in database.
+
+        METADATA.json is untrusted input: non-dict metadata is ignored, text
+        fields are coerced to strings, languages are lower-cased and
+        de-duplicated, and malformed modules or keywords are skipped.
+        """
+        readme_content = project.existing_readme
         readme_path = project.path / 'README.md'
         if readme_path.exists():
             try:
@@ -272,6 +281,10 @@ class DocumentationGenerator:
                 metadata = json.loads(metadata_path.read_text())
             except (json.JSONDecodeError, IOError):
                 pass
+        if not isinstance(metadata, dict):
+            metadata = None
+
+        scanned_primary = project.languages[0] if project.languages else None
 
         with db.atomic():
             # Create or update project
@@ -314,66 +327,119 @@ class DocumentationGenerator:
             replace_project_commits(db_project, project.git.commits)
 
             if metadata:
-                db_project.short_description = metadata.get('short_description', '')
-                db_project.long_description = metadata.get('long_description', '')
-                db_project.primary_language = metadata.get('primary_language')
-                db_project.set_languages(metadata.get('languages', project.languages))
-                db_project.set_frameworks(metadata.get('frameworks', []))
+                db_project.short_description = _as_text(metadata.get('short_description'))
+                db_project.long_description = _as_text(metadata.get('long_description'))
+
+                primary = metadata.get('primary_language')
+                if not (isinstance(primary, str) and primary.strip()):
+                    primary = scanned_primary
+                db_project.primary_language = primary.strip().lower() if primary else None
+
+                languages = _string_list(metadata.get('languages'), lower=True)
+                db_project.set_languages(languages or project.languages)
+                db_project.set_frameworks(_string_list(metadata.get('frameworks')))
                 db_project.metadata_json = json.dumps(metadata)
                 db_project.generated_at = datetime.now()
 
                 # Save modules (deduplicate by path)
                 Module.delete().where(Module.project == db_project).execute()
                 seen_paths = set()
-                for mod in metadata.get('modules', []):
-                    if isinstance(mod, dict) and 'name' in mod and 'path' in mod:
-                        mod_path = mod['path']
-                        if mod_path not in seen_paths:
-                            seen_paths.add(mod_path)
-                            Module.create(
-                                project=db_project,
-                                name=mod['name'],
-                                path=mod_path,
-                                description=mod.get('description', '')
-                            )
+                modules = metadata.get('modules')
+                for mod in modules if isinstance(modules, list) else []:
+                    if not isinstance(mod, dict):
+                        continue
+                    mod_name, mod_path = mod.get('name'), mod.get('path')
+                    if not (isinstance(mod_name, str) and mod_name.strip()):
+                        continue
+                    if not (isinstance(mod_path, str) and mod_path.strip()):
+                        continue
+                    if mod_path in seen_paths:
+                        continue
+                    seen_paths.add(mod_path)
+                    Module.create(
+                        project=db_project,
+                        name=mod_name,
+                        path=mod_path,
+                        description=_as_text(mod.get('description'))
+                    )
 
                 # Save keywords
                 ProjectKeyword.delete().where(
                     ProjectKeyword.project == db_project
                 ).execute()
 
-                for kw_name in metadata.get('keywords', []):
+                keywords = metadata.get('keywords')
+                for kw_name in keywords if isinstance(keywords, list) else []:
+                    if not isinstance(kw_name, str):
+                        continue
                     kw_name = kw_name.lower().strip()
                     if kw_name:
                         keyword, _ = Keyword.get_or_create(name=kw_name)
                         ProjectKeyword.get_or_create(project=db_project, keyword=keyword)
 
-                # Update keyword counts
-                for kw in Keyword.select():
-                    count_value = ProjectKeyword.select().where(
-                        ProjectKeyword.keyword == kw
-                    ).count()
-                    kw.count = count_value
-                    kw.save()
+                refresh_keyword_counts()
             else:
                 db_project.set_languages(project.languages)
+                db_project.primary_language = scanned_primary.strip().lower() if scanned_primary else None
 
             db_project.save()
             return db_project
 
+    def save_scan(self, project: ScannedProject) -> tuple[Project, Optional[int]]:
+        """Save a scanned project and record LOC history when it is new or changed.
+
+        Returns (db_project, old_loc) where old_loc is None for a new project.
+        """
+        existing = Project.get_or_none(Project.name == project.name)
+        old_loc = existing.lines_of_code if existing else None
+
+        db_project = self.save_to_database(project)
+
+        if old_loc is None or db_project.lines_of_code != old_loc:
+            LOCHistory.create(
+                project=db_project,
+                lines_of_code=db_project.lines_of_code,
+                file_count=db_project.file_count
+            )
+
+        return db_project, old_loc
+
+
+def _as_text(value) -> str:
+    """Coerce a metadata value to a string, mapping None to an empty string."""
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else str(value)
+
+
+def _string_list(value, lower: bool = False) -> List[str]:
+    """Return the non-empty string entries of a list, de-duplicated in order."""
+    if not isinstance(value, list):
+        return []
+    result: List[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            continue
+        item = item.strip()
+        if lower:
+            item = item.lower()
+        if item and item not in result:
+            result.append(item)
+    return result
+
 
 def generate_all(
-    force_readme: bool = False,
-    force_metadata: bool = False,
-    force_usage: bool = False,
+    with_readme: bool = False,
+    with_usage: bool = False,
+    force: bool = False,
     on_progress: Optional[Callable[[str, int, int], None]] = None
 ) -> List[GenerationResult]:
     """Generate documentation for all projects."""
     scanner = ProjectScanner()
     generator = DocumentationGenerator(
-        force_readme=force_readme,
-        force_metadata=force_metadata,
-        force_usage=force_usage
+        skip_readme=not with_readme,
+        skip_usage=not with_usage,
+        force=force
     )
     results = []
 

@@ -2,7 +2,9 @@
 
 Defines database models for projects, modules, files, keywords, dependencies,
 git commit history, vector embeddings, LOC history tracking, and scan logs.
-Uses SQLite with FTS5 for full-text search capabilities.
+Uses SQLite with FTS5 for full-text search capabilities. Keyword counts are
+denormalised and recomputed in a single correlated UPDATE by
+refresh_keyword_counts().
 """
 import json
 from datetime import datetime
@@ -12,7 +14,7 @@ from typing import Optional, List, Dict, Any
 from peewee import (
     SqliteDatabase, Model, CharField, TextField,
     BooleanField, IntegerField, DateTimeField,
-    ForeignKeyField, BlobField, FloatField
+    ForeignKeyField, BlobField, FloatField, fn
 )
 from playhouse.sqlite_ext import FTS5Model, SearchField, RowIDField
 
@@ -291,6 +293,16 @@ def drop_tables():
             ProjectFTS, ScanLog, LOCHistory, ProjectVector, Dependency,
             ProjectKeyword, Keyword, GitCommit, ProjectFile, Module, Project
         ], safe=True)
+
+
+def refresh_keyword_counts():
+    """Set every Keyword.count to its number of ProjectKeyword rows in one UPDATE."""
+    subquery = (
+        ProjectKeyword
+        .select(fn.COUNT(ProjectKeyword.id))
+        .where(ProjectKeyword.keyword == Keyword.id)
+    )
+    Keyword.update(count=subquery).execute()
 
 
 def reset_database():

@@ -4,13 +4,14 @@ Discovers projects in ~/Code directory by looking for project markers (git repos
 package files, etc). Scans projects to extract stats, languages, git info, recent
 commit history, and files. Supports incremental scanning by detecting which projects
 have changed since last scan. Detects renamed project folders by matching git remote
-URLs against stale DB records. Records LOC history for tracking code growth over time.
-Uses get_or_create pattern to safely handle concurrent scans and avoid UNIQUE
-constraint violations.
+URLs against stale DB records, and removes orphaned projects from the database and
+search indexes. Incremental scans persist results via DocumentationGenerator.save_scan()
+(which records LOC history) and then index the updated projects.
 """
 import json
 import logging
 import os
+import re
 import subprocess
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -89,6 +90,29 @@ class ScannedProject:
     files: List[FileInfo] = field(default_factory=list)
     project_created_at: Optional[datetime] = None
     last_code_modified_at: Optional[datetime] = None
+
+
+def parse_github_name(url: str) -> Optional[str]:
+    """Extract "user/repo" from a GitHub remote URL, or None for other hosts.
+
+    Handles scp-style (git@github.com:user/repo.git), HTTPS and ssh:// URLs.
+    Only a trailing ".git" and trailing slashes are stripped.
+    """
+    if not url:
+        return None
+    url = url.strip()
+    if url.startswith('git@github.com:'):
+        name = url[len('git@github.com:'):]
+    else:
+        match = re.match(r'^(?:https?|ssh|git)://(?:[^@/]+@)?github\.com(?::\d+)?/(.+)$', url)
+        if not match:
+            return None
+        name = match.group(1)
+    name = name.rstrip('/')
+    if name.endswith('.git'):
+        name = name[:-len('.git')]
+    name = name.rstrip('/')
+    return name or None
 
 
 class ProjectScanner:
@@ -254,20 +278,7 @@ class ProjectScanner:
             )
             if result.returncode == 0:
                 info.remote_url = result.stdout.strip()
-                # Extract GitHub name
-                url = info.remote_url
-                if 'github.com' in url:
-                    # Handle both HTTPS and SSH URLs
-                    if url.startswith('git@'):
-                        # git@github.com:user/repo.git
-                        parts = url.split(':')[1].replace('.git', '')
-                    elif 'github.com/' in url:
-                        # https://github.com/user/repo.git
-                        parts = url.split('github.com/')[1].replace('.git', '')
-                    else:
-                        parts = None
-                    if parts:
-                        info.github_name = parts
+                info.github_name = parse_github_name(info.remote_url)
 
             # Get default branch
             result = subprocess.run(
@@ -583,7 +594,7 @@ def detect_and_apply_renames(
     Returns (renames, removed) where renames is a list of (old_name, new_name)
     tuples and removed is a list of deleted project names.
     """
-    from code_hub.models import Project, ProjectFTS, db
+    from code_hub.models import Project, db, refresh_keyword_counts
 
     scanner = ProjectScanner(base_path=base_path)
     renames = []
@@ -641,8 +652,9 @@ def detect_and_apply_renames(
 
         # Remove orphan projects that couldn't be matched.
         # CASCADE on foreign keys handles related rows (modules, files,
-        # keywords, vectors, LOC history). FTS entries use rowid=project.id
-        # and must be deleted separately.
+        # keywords, vectors, LOC history). The FTS row and ChromaDB vectors
+        # live outside those relations and are removed through the indexer.
+        indexer = None
         for project in stale_projects:
             if project.name in renamed_names:
                 continue
@@ -650,7 +662,13 @@ def detect_and_apply_renames(
                 continue
 
             name = project.name
-            ProjectFTS.delete().where(ProjectFTS.rowid == project.id).execute()
+            try:
+                if indexer is None:
+                    from code_hub.indexer import get_indexer
+                    indexer = get_indexer()
+                indexer.remove_project(project.id)
+            except Exception as e:
+                logger.warning(f"Search index removal failed for {name}: {e}")
             project.delete_instance()
             removed.append(name)
 
@@ -658,6 +676,9 @@ def detect_and_apply_renames(
             logger.info(msg)
             if log_fn:
                 log_fn(msg)
+
+        if removed:
+            refresh_keyword_counts()
 
     return renames, removed
 
@@ -775,10 +796,14 @@ def record_loc_history(project_name: str) -> None:
 def scan_changed_projects(base_path: Path = None, triggered_by: str = "manual") -> dict:
     """Scan only projects that have changed since last scan.
 
+    Each changed project is saved through DocumentationGenerator.save_scan(),
+    which refreshes files, README and METADATA-derived fields and records LOC
+    history. Projects needing it are then indexed for search.
+
     Returns a summary dict with scan statistics.
     """
-    import json
-    from code_hub.models import Project, LOCHistory, ScanLog, db, create_tables
+    from code_hub.generator import DocumentationGenerator
+    from code_hub.models import ScanLog, create_tables
 
     create_tables()
 
@@ -794,81 +819,23 @@ def scan_changed_projects(base_path: Path = None, triggered_by: str = "manual") 
         triggered_by=triggered_by
     )
 
+    generator = DocumentationGenerator()
     errors = []
     scanned_count = 0
 
     for project_path, last_modified in changed:
         try:
             scanned = scanner.scan_project(project_path)
-            path_str = str(project_path)
-
-            with db.atomic():
-                # Look up by name (stable unique key) to avoid path mismatch issues
-                # Use get_or_create to avoid UNIQUE constraint errors
-                project, created = Project.get_or_create(
-                    name=scanned.name,
-                    defaults={
-                        'path': path_str,
-                        'file_count': scanned.stats.file_count,
-                        'lines_of_code': scanned.stats.lines_of_code,
-                        'size_bytes': scanned.stats.size_bytes,
-                        'languages': json.dumps(scanned.languages),
-                        'primary_language': scanned.languages[0] if scanned.languages else None,
-                        'is_git_repo': scanned.git.is_repo,
-                        'git_remote_url': scanned.git.remote_url,
-                        'github_name': scanned.git.github_name,
-                        'default_branch': scanned.git.default_branch,
-                        'last_commit_at': scanned.git.last_commit_at,
-                        'project_created_at': scanned.project_created_at,
-                        'last_code_modified_at': scanned.last_code_modified_at,
-                        'scanned_at': datetime.now()
-                    }
-                )
-
-                # If project already existed, update it
-                if not created:
-                    old_loc = project.lines_of_code
-
-                    # Update existing project (including path in case it changed)
-                    project.path = path_str
-                    project.file_count = scanned.stats.file_count
-                    project.lines_of_code = scanned.stats.lines_of_code
-                    project.size_bytes = scanned.stats.size_bytes
-                    project.set_languages(scanned.languages)
-                    if scanned.languages:
-                        project.primary_language = scanned.languages[0]
-                    project.is_git_repo = scanned.git.is_repo
-                    project.git_remote_url = scanned.git.remote_url
-                    project.github_name = scanned.git.github_name
-                    project.default_branch = scanned.git.default_branch
-                    project.last_commit_at = scanned.git.last_commit_at
-                    project.project_created_at = scanned.project_created_at
-                    project.last_code_modified_at = scanned.last_code_modified_at
-                    project.scanned_at = datetime.now()
-                    project.save()
-
-                    # Record LOC history if changed
-                    if project.lines_of_code != old_loc:
-                        LOCHistory.create(
-                            project=project,
-                            lines_of_code=project.lines_of_code,
-                            file_count=project.file_count
-                        )
-                else:
-                    # Record initial LOC for new project
-                    LOCHistory.create(
-                        project=project,
-                        lines_of_code=project.lines_of_code,
-                        file_count=project.file_count
-                    )
-
-                # Refresh stored commit history
-                replace_project_commits(project, scanned.git.commits)
-
+            generator.save_scan(scanned)
             scanned_count += 1
-
         except Exception as e:
             errors.append(f"{project_path.name}: {str(e)}")
+
+    try:
+        from code_hub.indexer import get_indexer
+        get_indexer().index_all()
+    except Exception as e:
+        logger.warning(f"Indexing after scan failed: {e}")
 
     # Update scan log
     scan_log.completed_at = datetime.now()

@@ -117,19 +117,21 @@ code-hub scan --no-save
 
 ### Generate Documentation
 ```bash
-# Generate missing docs for all projects
+# Generate missing METADATA.json for all projects
 code-hub generate
 
-# Generate for specific project
+# Generate for a specific project
 code-hub generate --project my-project
 
-# Force regenerate everything
-code-hub generate --force
+# Also generate README.md and/or USAGE.md
+code-hub generate --with-readme
+code-hub generate --with-usage
 
-# Force regenerate specific types
-code-hub generate --force-readme
-code-hub generate --force-metadata
-code-hub generate --force-usage
+# Generate README, METADATA and USAGE
+code-hub generate --all
+
+# Regenerate even if files already exist
+code-hub generate --all --force
 
 # Preview what would be generated
 code-hub generate --dry-run
